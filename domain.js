@@ -66,6 +66,9 @@ export function buildRoster(rows,map,mode){
 export function validateEntry(room,count,pax,amount,method,paymentStatus='paid',dueAmount=0){
   if(!room)throw new Error('ไม่พบห้องในข้อมูลประจำวัน');
   if(!Number.isSafeInteger(pax)||pax<1||!Number.isSafeInteger(pax+count))throw new Error('จำนวนเข้าทานต้องเป็นจำนวนเต็มมากกว่า 0');
+  if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(room.pax)||room.pax<1)throw new Error('กรุณาตรวจจำนวนผู้พักในรายงาน');
+  if(count>=room.pax)throw new Error('ห้อง '+room.room+' เข้าทานครบแล้ววันนี้ · บันทึกซ้ำไม่ได้');
+  if(pax>room.pax-count)throw new Error('ห้อง '+room.room+' เหลือสิทธิ์ '+(room.pax-count)+' คน กรุณาลดจำนวน');
   if(paymentStatus==='paid'&&dueAmount!==0)throw new Error('ยอดค้างของรายการชำระแล้วต้องเป็นศูนย์');
   if(room.pkg==='RB'&&(amount!==0||method!==''))throw new Error('RB ต้องไม่มียอดรับชำระ');
   if(!['paid','pending'].includes(paymentStatus))throw new Error('สถานะรับเงินไม่ถูกต้อง');
@@ -77,7 +80,7 @@ export function csvCell(value){let s=String(value??'');if(/^[\s]*[=+@-]/.test(s)
 export function csvString(rows){return '\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n');}
 export function makeWalkinEvent({id,name='',phase=1,pax,amount,method,paymentStatus='paid'},staffEmail){
  if(typeof id!=='string'||!id||id.length>200||![1,2].includes(phase)||typeof name!=='string'||name.length>300)throw new Error('ข้อมูล Walk-in ไม่ถูกต้อง');
- validateEntry({pkg:'RO'},0,pax,paymentStatus==='pending'?0:amount,paymentStatus==='pending'?'':method,paymentStatus,paymentStatus==='pending'?amount:0);
+ validateEntry({pkg:'RO',pax},0,pax,paymentStatus==='pending'?0:amount,paymentStatus==='pending'?'':method,paymentStatus,paymentStatus==='pending'?amount:0);
  return {id,room:'',names:[name.trim()||'Walk-in'],pkg:'WALKIN',phase,pax,amount:paymentStatus==='pending'?0:amount,method:paymentStatus==='pending'?'':method,paymentStatus,dueAmount:paymentStatus==='pending'?amount:0,staffEmail,createdAt:new Date().toISOString()};
 }
 export function auditChange(day,before,after,staffEmail,action){
@@ -89,7 +92,7 @@ export function reviseEvent(day,id,input,expected,staffEmail,action='edit'){
  if(!['edit','cancel'].includes(action))throw new Error('คำสั่งไม่ถูกต้อง');let next=null;
  if(action==='edit'){
   if(old.pkg==='WALKIN')next=makeWalkinEvent({...input,id},old.staffEmail);
-  else{const room=roomNumber(input.room),r=day.day.rooms[room];if(!r||!['RB','RO'].includes(r.pkg))throw new Error('ห้องใหม่ต้องมี RO/RB ที่ยืนยันแล้วในรายงานวันนั้น');const status=r.pkg==='RB'?'paid':input.paymentStatus;const pending=status==='pending';validateEntry(r,0,input.pax,r.pkg==='RB'||pending?0:input.amount,r.pkg==='RB'||pending?'':input.method,status,pending?input.amount:0);next={id,room,names:structuredClone(r.names),pkg:r.pkg,pax:input.pax,amount:r.pkg==='RB'||pending?0:input.amount,method:r.pkg==='RB'||pending?'':input.method,paymentStatus:status,dueAmount:pending?input.amount:0};}
+  else{const room=roomNumber(input.room),r=day.day.rooms[room];if(!r||!['RB','RO'].includes(r.pkg))throw new Error('ห้องใหม่ต้องมี RO/RB ที่ยืนยันแล้วในรายงานวันนั้น');const status=r.pkg==='RB'?'paid':input.paymentStatus;const pending=status==='pending';const other=day.events.reduce((n,event,i)=>n+(i!==index&&event.room===room&&event.pkg!=='WALKIN'?event.pax:0),0);validateEntry(r,other,input.pax,r.pkg==='RB'||pending?0:input.amount,r.pkg==='RB'||pending?'':input.method,status,pending?input.amount:0);next={id,room,names:structuredClone(r.names),pkg:r.pkg,pax:input.pax,amount:r.pkg==='RB'||pending?0:input.amount,method:r.pkg==='RB'||pending?'':input.method,paymentStatus:status,dueAmount:pending?input.amount:0};}
   next={...next,createdAt:old.createdAt,staffEmail:old.staffEmail,updatedAt:new Date().toISOString(),updatedBy:staffEmail};
   if(next.pkg!=='RB'&&next.paymentStatus==='paid'){const unchanged=old.paymentStatus!=='pending'&&old.amount===next.amount&&old.method===next.method&&old.pkg===next.pkg;if(unchanged&&old.settledAt){next.settledAt=old.settledAt;next.settledBy=old.settledBy;}else if(!unchanged){next.settledAt=next.updatedAt;next.settledBy=staffEmail;}}
  }
@@ -107,4 +110,5 @@ export function confirmRoom(day,room,input,expected,staffEmail){
  const after={...structuredClone(old),room,names,pax,pkg:input.pkg,manualConfirmed:true,confirmedAt:new Date().toISOString(),confirmedBy:staffEmail};
  day.rooms[room]=after;return {before:structuredClone(old),after:structuredClone(after)};
 }
+
 
