@@ -23,7 +23,7 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
   finally{testButton.disabled=false;}
  });
  $('#pdf-date').value=today();
- function reset(){reviewRequest?.abort();generation++;reports=[];rooms={};$('#pdf-results').textContent='';$('#pdf-progress').textContent='';}
+ function reset(){reviewRequest?.abort();$('#pdf-results').inert=false;generation++;reports=[];rooms={};$('#pdf-results').textContent='';$('#pdf-progress').textContent='';}
  function fail(e){notify(e.message||'นำเข้าไม่สำเร็จ',true);}
  function network(){if(!getStore()?.demo&&!getStore()?.local&&!navigator.onLine)throw new Error('กรุณาเชื่อมต่ออินเทอร์เน็ต');if(getStore()?.user.role!=='admin')throw new Error('เฉพาะผู้ดูแลเท่านั้น');}
  for(const id of ['pdf-date','pdf-files'])$('#'+id).addEventListener('change',reset);
@@ -37,12 +37,24 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
    version=old?.version||null;rateRules=rules;reports=parsed;rooms=mergeReports(reports,draftDate,rateRules.mapping);originals=structuredClone(rooms);render();$('#pdf-progress').textContent='อ่านครบและตรวจยอดรวมท้ายรายงานแล้ว';
   }catch(e){if(gen===generation){$('#pdf-progress').textContent='ยังไม่ได้บันทึกข้อมูล';fail(e);}}finally{processing=false;$('#read-pdfs').disabled=false;}
  });
- function mountOpenAIReview(comparisons){
+ function mountOpenAIReview(comparisons,mismatch){
+  const panel=$('#pdf-results');
+  panel.inert=false;
+  const ack=$('#pdf-date-ack');
+  let mode='busy',saving=false;
+  const sync=()=>{
+   save.disabled=saving||mode==='busy'||(mode==='manual'&&!manual.checked)||(mismatch&&!ack.checked);
+  };
   const button=$('#review-packages'), status=$('#review-package-status');
   const save=$('#save-pdf-roster');save.disabled=true;
+  status.insertAdjacentHTML('afterend','<div id="manual-review" hidden><label class="paid-check"><input type="checkbox" id="manual-ack"><span>ฉันตรวจสิทธิ์ RO/RB และจำนวนผู้พักแล้ว ห้องที่ไม่แน่ใจตั้งเป็นรอตรวจสอบไว้แล้ว</span></label></div>');
+  const manual=$('#manual-ack'),box=$('#manual-review');
+  manual.addEventListener('change',sync);
+  ack?.addEventListener('change',sync);
+  panel.querySelectorAll('[data-field]').forEach(field=>field.addEventListener('input',()=>{manual.checked=false;sync();}));
   button.addEventListener('click',async()=>{
-   const {roomKeys,entries}=buildReviewBatch(rooms,comparisons);
-   if(!entries.length)return;
+   if(saving)return;
+   mode='busy';manual.checked=false;box.hidden=true;
    const request=new AbortController(), gen=generation;
    reviewRequest=request;save.disabled=true;
    button.disabled=true;
@@ -50,16 +62,21 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
    const suggestions=new Map();
    const rows=new Map([...$('#pdf-results').querySelectorAll('[data-review-room]')].map(row=>[row.dataset.reviewRoom,row]));
    for(const row of rows.values())row.querySelector('[data-ai-suggestion]').textContent='กำลังตรวจด้วย AI';
+   let timer;
    try{
+    const {roomKeys,entries}=buildReviewBatch(rooms,comparisons);
+    if(!entries.length)throw new Error('ไม่มีข้อมูลสำหรับส่งตรวจ');
     for(let offset=0;offset<entries.length;offset+=16){
      const batch=entries.slice(offset,offset+16);
      status.textContent='กำลังตรวจ '+(offset+1)+'–'+(offset+batch.length)+' / '+entries.length+' ห้อง';
+     timer=setTimeout(()=>request.abort("timeout"),45000);
      const response=await aiRequest({
       method:'POST',headers:{'Content-Type':'application/json'},signal:request.signal,body:JSON.stringify({entries:batch})
      });
      if(!response.headers.get('content-type')?.includes('application/json'))throw new Error('ตรวจ URL และการตั้งค่า Worker');
      const data=await response.json();
-     if(!response.ok)throw new Error(data.error||'ตรวจด้วย OpenAI ไม่สำเร็จ');
+     clearTimeout(timer);
+     if(!response.ok)throw new Error('HTTP '+response.status+' · '+(data.error||'ตรวจด้วย OpenAI ไม่สำเร็จ'));
      for(const [id,result] of validatedSuggestions(batch,data.results))suggestions.set(id,result);
     }
     if(gen!==generation||!button.isConnected||request.signal.aborted)return;
@@ -82,16 +99,25 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
     }
     $('#pdf-only-review').dispatchEvent(new Event('change'));
     $('#pdf-results [data-field=pkg]')?.dispatchEvent(new Event('input'));
-    save.disabled=false;
+    mode='ai';sync();
     status.textContent='AI ตรวจครบ '+entries.length+' ห้อง · RO '+counts.RO+' · RB '+counts.RB+' · ต้องตรวจ '+counts.REVIEW;
    }catch(error){
-    if(!request.signal.aborted&&button.isConnected){status.textContent='AI ตรวจไม่สำเร็จ · '+error.message;for(const row of rows.values())row.querySelector('[data-ai-suggestion]').textContent='AI ตรวจไม่สำเร็จ · กรุณาลองใหม่';}
+    if(gen===generation&&button.isConnected&&(!request.signal.aborted||request.signal.reason==='timeout')){
+     mode='manual';box.hidden=false;
+     status.textContent='AI ตรวจไม่สำเร็จ · '+(request.signal.aborted?'หมดเวลารอ 45 วินาที':error.message)+' · ลองใหม่หรือเลื่อนตรวจทุกห้องแล้วติ๊กยืนยันด้วยตนเอง';
+     for(const row of rows.values())row.querySelector('[data-ai-suggestion]').textContent='AI รอบนี้ไม่สำเร็จ · กรุณาตรวจสิทธิ์เอง';
+     $('#pdf-only-review').checked=false;
+     for(const row of rows.values())row.hidden=false;
+     sync();
+    }
    }finally{
+    clearTimeout(timer);
     if(reviewRequest===request)reviewRequest=null;
     if(button.isConnected){button.disabled=false;panel.inert=false;}
    }
   });
   button.click();
+  return active=>{saving=active;button.disabled=active;sync();};
  }
  function render(){
   reviewRequest?.abort();
@@ -103,15 +129,17 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
    '<div class="report-actions pdf-ai-actions"><button id="review-packages" type="button">ตรวจทุกห้องด้วย OpenAI อีกครั้ง</button><span id="review-package-status" class="hint" role="status"></span></div>'+
    '<div class="notice">รวมทุกแถวของห้องเดียวกัน: ใช้ยอดที่มากกว่าระหว่างผลรวม Adl.+Chl. กับจำนวนแถวรายชื่อ ไม่บวกผู้ร่วมพักซ้ำกับยอดรวมของแถวหลัก แถวข้อมูลเหมือนกันทุกช่องจะไม่นับซ้ำและแจ้งให้ตรวจ</div><div class="pdf-filter"><label><input id="pdf-only-review" type="checkbox" checked> แสดงเฉพาะห้องที่รอตรวจสอบ</label><span id="pdf-count-summary"></span></div><div class="table-wrap"><table class="pdf-review"><thead><tr><th>ห้อง / ผู้พัก</th><th>หลักฐานสิทธิ์</th><th>สถานะ</th><th>คนรวม</th></tr></thead><tbody>'+values.map(r=>'<tr data-review-room="'+r.room+'" data-original-review="'+(r.pkg==='REVIEW')+'"><td><strong>'+r.room+'</strong><br>'+r.names.map(esc).join('<br>')+'<small class="pdf-detail">'+r.guestRows+' แถวรายชื่อ · Adl. '+r.adults+' + Chl. '+r.children+'<br>'+r.countNotes.map(esc).join('<br>')+'<br>'+r.sources.map(esc).join('<br>')+'</small></td><td>'+r.evidence.map(e=>esc(e.kind+': '+(e.code?e.code+' → ':'')+e.pkg)).join('<br>')+'<small class="pdf-detail">Rate: '+r.rates.map(esc).join(', ')+'</small>'+(r.issues.length?'<div class="error">'+r.issues.map(esc).join('<br>')+'</div>':'')+(r.lines?.length?'<details class="room-source-lines"><summary>ดูข้อความทุกบรรทัดที่อ่านได้</summary><div class="pre">'+esc(r.lines.map(l=>'หน้า '+l.page+' · '+l.text).join('\n'))+'</div></details>':'')+(comparisons.get(r.room)||[]).map(({rate,counts})=>'<small class="pdf-detail">รหัส '+esc(rate)+' ในห้องอื่นของไฟล์เดียวกัน · RO '+counts.RO+' / RB '+counts.RB+' ห้อง · ให้ FO ยืนยัน</small>').join('')+'<div data-ai-suggestion class="pdf-detail"></div></td><td><select data-field="pkg" aria-label="สถานะห้อง '+r.room+'">'+['REVIEW','RO','RB'].map(v=>'<option value="'+v+'" '+(r.pkg===v?'selected':'')+'>'+(v==='REVIEW'?(r.detectedPkg?r.detectedPkg+' · รอตรวจข้อมูล':'รอตรวจสอบ'):v)+'</option>').join('')+'</select></td><td><input data-field="pax" aria-label="จำนวนผู้พักห้อง '+r.room+'" type="number" min="0" max="50" step="1" value="'+r.pax+'"></td></tr>').join('')+'</tbody></table></div><div class="notice">ห้องที่ยังรอตรวจสอบจะนำเข้าเป็นสถานะรอตรวจ และไม่สามารถบันทึกเข้าทานได้จนกว่าจะยืนยันสิทธิ์</div><button id="save-pdf-roster" class="primary full">ยืนยันนำเข้ารายงาน PDF</button>';
   for(const row of $('#pdf-results').querySelectorAll('[data-review-room]'))row.querySelector('[data-ai-suggestion]').textContent='AI ยังไม่ตรวจห้องนี้';
-  mountOpenAIReview(comparisons);
+
   const filter=()=>{document.querySelectorAll('[data-review-room]').forEach(row=>row.hidden=$('#pdf-only-review').checked&&row.dataset.originalReview!=='true');};$('#pdf-only-review').addEventListener('change',filter);filter();
   function update(){let count=0;for(const row of document.querySelectorAll('[data-review-room]')){const r=rooms[row.dataset.reviewRoom];r.pkg=row.querySelector('[data-field=pkg]').value;r.pax=Number(row.querySelector('[data-field=pax]').value);if(r.pkg==='REVIEW')count++;}$('#pdf-count-summary').textContent='คงเหลือรอตรวจ '+count+' ห้อง';}$('#pdf-results').querySelectorAll('[data-field]').forEach(x=>x.addEventListener('input',update));update();
   $('#save-rate-rules').addEventListener('click',async()=>{const b=$('#save-rate-rules');b.disabled=true;try{network();const map={...rateRules.mapping};$('#pdf-results').querySelectorAll('[data-rate-index]').forEach(s=>{const code=codes[Number(s.dataset.rateIndex)];if(s.value)map[code]=s.value;else delete map[code];});if(!confirm('บันทึกความหมาย Rate Code และอ่านผลรายห้องใหม่?'))return;const store=getStore(),gen=generation;await store.saveRateRules(map,rateRules.version);const rules=await store.getRateRules();if(gen!==generation||store!==getStore())return;rateRules=rules;rooms=mergeReports(reports,draftDate,rateRules.mapping);originals=structuredClone(rooms);render();notify('บันทึกกฎ Rate Code แล้ว');}catch(e){fail(e);}finally{if(b.isConnected)b.disabled=false;}});
-  $('#save-pdf-roster').addEventListener('click',async()=>{const b=$('#save-pdf-roster');b.disabled=true;try{network();update();if(mismatch&&!$('#pdf-date-ack').checked)throw new Error('กรุณาตรวจและยืนยันวันที่หัวรายงานก่อน');const store=getStore(),payload=structuredClone(rooms),date=draftDate,expected=version,gen=generation;
+  const setSaving=mountOpenAIReview(comparisons,mismatch);
+  $('#save-pdf-roster').addEventListener('click',async()=>{const b=$('#save-pdf-roster');if(b.disabled)return;setSaving(true);try{network();update();if(mismatch&&!$('#pdf-date-ack').checked)throw new Error('กรุณาตรวจและยืนยันวันที่หัวรายงานก่อน');const store=getStore(),payload=structuredClone(rooms),date=draftDate,expected=version,gen=generation;
    for(const r of Object.values(payload)){if(!Number.isInteger(r.pax)||r.pax<0||r.pax>50)throw new Error('ห้อง '+r.room+': จำนวนผู้พักต้องเป็น 0–50');if(r.pkg!=='REVIEW'&&r.pax===0)throw new Error('ห้อง '+r.room+': ต้องมีจำนวนผู้พัก หรือคงสถานะรอตรวจ');const old=originals[r.room];if(r.pkg!==(r.aiReview?.pkg??old.pkg)||r.pax!==old.pax)r.reviewedBy=store.user.uid;delete r.packageComments;}
    if(Object.keys(payload).length>1500||new TextEncoder().encode(JSON.stringify(payload)).length>700000)throw new Error('ข้อมูลใหญ่เกินขนาด 700 KB / 1,500 ห้อง');
    const held=Object.values(payload).filter(r=>r.pkg==='REVIEW').length;if(!confirm(`ยืนยัน ${Object.keys(payload).length} ห้อง สำหรับวันที่ ${date} (รอตรวจ ${held} ห้อง)?`))return;
    await store.importDay(date,payload,expected);if(gen===generation){reset();onImported();}notify('นำเข้า PDF สำเร็จ · ห้องรอตรวจ '+held+' ห้อง');
-  }catch(e){fail(e);}finally{if(b.isConnected)b.disabled=false;}});
+  }catch(e){fail(e);}finally{if(b.isConnected)setSaving(false);}});
  }
 }
+
