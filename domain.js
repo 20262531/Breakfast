@@ -2,9 +2,11 @@ export const buildings = {1:'A',2:'B',3:'C',5:'D'};
 export function today(){return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());}
 export function roomNumber(raw){
   let s=String(raw??'').trim().toUpperCase();
+  const lobby=s.match(/^(?:DL|5L|50)(0[1-9]|1[0-2])$/);
+  if(lobby)return '50'+lobby[1];
   const a=s.match(/^([ABCD])([1-9]\d{2})$/);
   if(a)s=({A:'1',B:'2',C:'3',D:'5'})[a[1]]+a[2];
-  if(!/^[1235][1-9]\d{2}$/.test(s))throw new Error('เลขห้องต้องเป็น 4 หลัก ขึ้นต้นด้วย 1, 2, 3 หรือ 5 (หรือ A101–D999)');
+  if(!/^[1235][1-9]\d{2}$/.test(s))throw new Error('เลขห้องต้องเป็น 4 หลัก ขึ้นต้นด้วย 1, 2, 3 หรือ 5 (หรือ A101–D999, DL01–DL12 / 5001–5012)');
   return s;
 }
 export function packageCode(raw){
@@ -50,7 +52,7 @@ export function buildRoster(rows,map,mode){
       const prev=rooms[room];
       if(prev&&prev.pkg!==pkg)throw new Error('ห้องเดียวกันมี RO / RB ไม่ตรงกัน');
       const key=room+'|'+name.toLocaleLowerCase();
-      if(mode==='guest'&&seen.has(key))throw new Error('ชื่อซ้ำในห้องเดียวกัน กรุณาตรวจต้นฉบับ');
+      if((mode==='guest'||room.startsWith('50'))&&seen.has(key))throw new Error('ชื่อซ้ำในห้องเดียวกัน กรุณาตรวจต้นฉบับ');
       if(prev&&prev.pax+pax>50)throw new Error('จำนวนผู้พักรวมเกิน 50');
       seen.add(key);
       if(prev){if(!prev.names.includes(name))prev.names.push(name);prev.pax+=pax;}
@@ -105,3 +107,4 @@ export function confirmRoom(day,room,input,expected,staffEmail){
  const after={...structuredClone(old),room,names,pax,pkg:input.pkg,manualConfirmed:true,confirmedAt:new Date().toISOString(),confirmedBy:staffEmail};
  day.rooms[room]=after;return {before:structuredClone(old),after:structuredClone(after)};
 }
+

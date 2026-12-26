@@ -1,3 +1,7 @@
+import {roomNumber} from './domain.js';
+function pdfRoom(value){
+  try{return roomNumber(value);}catch{return null;}
+}
 import {hasConditionalPackageComment,minimizePackageComment} from './package-review.js';
 
 // Coordinates are taken from each page's column headers, not a fixed text offset.
@@ -28,9 +32,11 @@ export function parseReportPages(pages,source){
         if(nums.length>=3)totals={rooms:nums[0],adults:nums.at(-2),children:nums.at(-1)};
         current=null;continue;
       }
-      const roomItem=line.items.find(x=>Math.abs(x.x-positions.Room)<3&&/^\d{4}$/.test(x.text));
-      if(roomItem){
-        const room=roomItem.text,name=col(line,positions.Name,positions.Company).replace(/^\*+/,'').trim();
+      const roomText=col(line,positions.Room,positions.Name).replace(/\s+/g,'').toUpperCase();
+      const roomItem=line.items.find(x=>Math.abs(x.x-positions.Room)<3&&/^(?:\d{4}|[D5]L\d{2})$/i.test(x.text));
+      const rawRoom=roomItem?.text||(/^[D5]L\d{2}$/.test(roomText)?roomText:null);
+      if(rawRoom){
+        const room=pdfRoom(rawRoom)||rawRoom,name=col(line,positions.Name,positions.Company).replace(/^\*+/,'').trim();
         const adultText=col(line,positions['Adl.'],positions['Chl.']),childText=col(line,positions['Chl.'],positions.Pay);
         const datesInRow=col(line,positions['Arr.'],positions['Adl.']).match(/\d{2}[-/]\d{2}[-/]\d{2,4}/g)||[];
         const record={room,name,adults:Number(adultText),children:Number(childText),rate:col(line,positions.Rate),arrival:dateISO(datesInRow[0]),departure:dateISO(datesInRow[1]),source,page:index+1,lines:[{page:index+1,text:line.text}],evidence:[],issues:[],packageComments:[]};
@@ -38,7 +44,7 @@ export function parseReportPages(pages,source){
         if(!name)record.issues.push('ไม่พบชื่อแขก');
         const hint=rateHint(record.rate);if(hint)record.evidence.push({kind:'Rate Code',pkg:hint,code:record.rate});
         priorNote="";priorSection=null;records.push(record);current=record;commentSection=null;
-        if(!/^[1235][1-9]\d{2}$/.test(room))excluded.add(room);
+        if(!pdfRoom(room))excluded.add(room);
       }else if(current){
         const s=line.text;current.lines.push({page:index+1,text:s});
         if(!commentSection&&Math.abs(line.items[0].x-positions.Name)<3){const continuation=col(line,positions.Name,positions.Company);if(continuation)current.name+=' '+continuation;}
@@ -82,7 +88,7 @@ export function parseReportPages(pages,source){
 export function mergeReports(reports,serviceDate,rateMap={}){
   const rooms={};
   for(const report of reports)for(const record of report.records){
-    if(!/^[1235][1-9]\d{2}$/.test(record.room))continue;
+    if(!pdfRoom(record.room))continue;
     const r=rooms[record.room]??={room:record.room,names:[],adults:0,children:0,pax:0,pkg:'REVIEW',rates:[],sources:[],lines:[],evidence:[],issues:[],guestRows:0,countNotes:[],packageComments:[],_seen:new Set(),_sources:new Set()};
     const key=[record.name.toLowerCase(),record.arrival,record.departure,record.adults,record.children,record.rate].join('|');
     if(r._sources.size&&!r._sources.has(report.source))r.issues.push('ห้องเดียวกันปรากฏในหลายไฟล์ กรุณาตรวจว่าซ้ำหรือคนละการจอง');
@@ -120,3 +126,4 @@ export async function readGuestPDF(file,onProgress=()=>{}){
     return parseReportPages(pages,file.name);
   }finally{await pdf.destroy();}
 }
+
