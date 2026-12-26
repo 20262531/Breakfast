@@ -59,58 +59,60 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
    reviewRequest=request;save.disabled=true;
    button.disabled=true;
    const panel=$('#pdf-results');panel.inert=true;
-   const suggestions=new Map();
-   const rows=new Map([...$('#pdf-results').querySelectorAll('[data-review-room]')].map(row=>[row.dataset.reviewRoom,row]));
-   for(const row of rows.values())row.querySelector('[data-ai-suggestion]').textContent='กำลังตรวจด้วย AI';
-   let timer;
+   const rows=[...panel.querySelectorAll('[data-review-room]')];
+   const note=row=>row.querySelector('[data-ai-suggestion]');
+   let timer,done=0;
    try{
-    const {roomKeys,entries}=buildReviewBatch(rooms,comparisons);
-    if(!entries.length)throw new Error('ไม่มีข้อมูลสำหรับส่งตรวจ');
-    for(let offset=0;offset<entries.length;offset+=16){
-     const batch=entries.slice(offset,offset+16);
-     status.textContent='กำลังตรวจ '+(offset+1)+'–'+(offset+batch.length)+' / '+entries.length+' ห้อง';
-     timer=setTimeout(()=>request.abort("timeout"),45000);
-     const response=await aiRequest({
-      method:'POST',headers:{'Content-Type':'application/json'},signal:request.signal,body:JSON.stringify({entries:batch})
-     });
-     if(!response.headers.get('content-type')?.includes('application/json'))throw new Error('ตรวจ URL และการตั้งค่า Worker');
-     const data=await response.json();
-     clearTimeout(timer);
-     if(!response.ok)throw new Error('HTTP '+response.status+' · '+(data.error||'ตรวจด้วย OpenAI ไม่สำเร็จ'));
-     for(const [id,result] of validatedSuggestions(batch,data.results))suggestions.set(id,result);
+    const batchData=buildReviewBatch(rooms,comparisons);
+    const key=e=>batchData.roomKeys[e.id];
+    const byKey=new Map(rows.map(r=>[r.dataset.reviewRoom,r]));
+    const entries=batchData.entries.filter(e=>{
+     const room=rooms[key(e)],row=byKey.get(String(key(e)));
+     const pending=room.pkg==='REVIEW';
+     const eligible=pending&&!e.locked&&e.signals.some(s=>s.source!=='Other rooms with the same rate');
+     note(row).textContent=eligible?'รอตรวจด้วย AI':pending?'ให้ FO ตรวจข้อมูล':'ใช้สิทธิ์ตามข้อมูลที่แสดง';
+     return eligible;
+    });
+    for(let i=0;i<entries.length;i+=5){
+     const batch=entries.slice(i,i+5);
+     let data;
+     for(let attempt=0;attempt<4;attempt++){
+      if(request.signal.aborted)return;
+      status.textContent='ตรวจเฉพาะห้องที่ยังไม่ชัดเจน '+(i+1)+'–'+(i+batch.length)+' / '+entries.length+(attempt?' · ลองใหม่ '+attempt+'/3':'');
+      timer=setTimeout(()=>request.abort('timeout'),45000);
+      const response=await aiRequest({method:'POST',headers:{'Content-Type':'application/json'},signal:request.signal,body:JSON.stringify({entries:batch})});
+      data=await response.json().catch(()=>({error:'ผลตอบกลับไม่ใช่ JSON'}));
+      clearTimeout(timer);
+      if(response.ok&&Array.isArray(data?.results))break;
+      if(attempt===3||response.status!==502||data?.retryable!==true)throw new Error('HTTP '+response.status+' · '+(data?.error||'ข้อมูลไม่ครบ'));
+      await new Promise(resolve=>setTimeout(resolve,1000*2**attempt));
+     }
+     if(request.signal.aborted||gen!==generation||!button.isConnected)return;
+     const suggestions=validatedSuggestions(batch,data.results);
+     for(const e of batch){
+      const row=byKey.get(String(key(e))),room=rooms[key(e)],result=suggestions.get(e.id);
+      const pkg=result?.pkg||'REVIEW',signal=result&&e.signals[result.evidence];
+      const summary=signal?'AI สรุป '+pkg+' · '+signal.source+' · '+signal.text:'ยังยืนยันไม่ได้ · ให้ FO ตรวจ';
+      room.aiReview={pkg,summary};room.pkg=pkg;
+      row.querySelector('[data-field=pkg]').value=pkg;
+      note(row).textContent=summary;
+      done++;
+     }
     }
-    if(gen!==generation||!button.isConnected||request.signal.aborted)return;
-    const counts={RO:0,RB:0,REVIEW:0};
-    for(const entry of entries){
-     const key=roomKeys[entry.id],row=rows.get(key),room=rooms[key],result=suggestions.get(entry.id);
-     const conflict=result && originals[key].pkg!=='REVIEW' && result.pkg!==originals[key].pkg;
-     const pkg=result&&!conflict?result.pkg:'REVIEW';
-     counts[pkg]++;
-     const signal=result&&entry.signals[result.evidence];
-     const reason=signal?signal.source+' · '+signal.text:'';
-     const summary=conflict?'AI และผลอ่านในเครื่องขัดกัน · '+reason:
-       pkg==='REVIEW'?(entry.locked?'ข้อมูลขัดกันหรือไม่ครบ · '+room.issues.join(' / '):'ไม่มีข้อมูลเพียงพอให้ AI ยืนยันสิทธิ์ · กรุณาตรวจ FO'):
-       'AI สรุป '+pkg+' · '+reason;
-     room.aiReview={pkg,summary};
-     row.querySelector('[data-ai-suggestion]').textContent=summary;
-     row.querySelector('[data-field=pkg]').value=pkg;
-     room.pkg=pkg;
-     row.dataset.originalReview=String(pkg==='REVIEW');
-    }
-    $('#pdf-only-review').dispatchEvent(new Event('change'));
-    $('#pdf-results [data-field=pkg]')?.dispatchEvent(new Event('input'));
-    mode='ai';sync();
-    status.textContent='AI ตรวจครบ '+entries.length+' ห้อง · RO '+counts.RO+' · RB '+counts.RB+' · ต้องตรวจ '+counts.REVIEW;
+    mode='ai';
+    status.textContent=done?'AI ตรวจแล้ว '+done+' ห้อง':'ไม่มีห้องที่ต้องส่ง AI เพิ่ม';
    }catch(error){
-    if(gen===generation&&button.isConnected&&(!request.signal.aborted||request.signal.reason==='timeout')){
-     mode='manual';box.hidden=false;
-     status.textContent='AI ตรวจไม่สำเร็จ · '+(request.signal.aborted?'หมดเวลารอ 45 วินาที':error.message)+' · ลองใหม่หรือเลื่อนตรวจทุกห้องแล้วติ๊กยืนยันด้วยตนเอง';
-     for(const row of rows.values())row.querySelector('[data-ai-suggestion]').textContent='AI รอบนี้ไม่สำเร็จ · กรุณาตรวจสิทธิ์เอง';
-     $('#pdf-only-review').checked=false;
-     for(const row of rows.values())row.hidden=false;
+    if(request.signal.aborted&&request.signal.reason!=='timeout')return;
+    mode='manual';box.hidden=false;
+    status.textContent='AI ตรวจแล้ว '+done+' ห้อง · '+(request.signal.aborted?'หมดเวลารอ 45 วินาที':error.message)+' · ตรวจห้องที่เหลือแล้วติ๊กยืนยัน';
+    for(const row of rows)if(note(row).textContent==='รอตรวจด้วย AI')note(row).textContent='ยังไม่ได้ผล AI · ให้ FO ตรวจ';
+   }finally{
+    if(gen===generation&&button.isConnected){
+     for(const row of rows)row.dataset.originalReview=String(rooms[row.dataset.reviewRoom].pkg==='REVIEW');
+     $('#pdf-only-review').dispatchEvent(new Event('change'));
+     panel.querySelector('[data-field=pkg]')?.dispatchEvent(new Event('input'));
      sync();
     }
-   }finally{
     clearTimeout(timer);
     if(reviewRequest===request)reviewRequest=null;
     if(button.isConnected){button.disabled=false;panel.inert=false;}
@@ -124,9 +126,9 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
   const values=Object.values(rooms),pending=values.filter(r=>r.pkg==='REVIEW').length,dates=[...new Set(reports.flatMap(r=>r.dates))];const mismatch=!dates.length||dates.some(d=>d!==draftDate);
   const codes=[...new Set(values.flatMap(r=>r.rates).filter(Boolean))].sort();
   const comparisons=sameRateEvidence(rooms,reports);
-  $('#pdf-results').innerHTML='<div class="preview-count">'+values.length+' ห้องพัก · '+values.reduce((s,r)=>s+r.pax,0)+' คนสำหรับรับลูกค้า · รอตรวจ '+pending+' ห้อง</div><p class="hint">ยอด Adl.+Chl. ของห้องพักที่นำเข้า '+values.reduce((n,r)=>n+r.reportedPax,0)+' คน · ใช้จำนวนแถวรายชื่อที่มากกว่าใน '+values.filter(r=>r.guestRows>r.reportedPax).length+' ห้อง (ดูรายละเอียดโดยยกเลิกตัวกรองรอตรวจสอบ)</p>'+reports.map(r=>'<div class="pdf-source"><strong>'+esc(r.source)+'</strong><br><small>'+r.pages+' หน้า · หัวรายงาน '+r.dates.map(esc).join(', ')+' · รวม '+r.totals.rooms+' ห้องในเอกสาร · ตัดห้องนอกตึก A–D / PM / POS '+r.excluded.length+' ห้อง</small></div>').join('')+(mismatch?'<label class="paid-check"><input type="checkbox" id="pdf-date-ack"><span>หัวรายงาน '+dates.map(esc).join(', ')+' ไม่ตรงกับวันบริการ '+esc(draftDate)+' — ฉันตรวจสอบแล้วว่าใช้รายงานชุดนี้กับวันที่เลือกได้</span></label>':'')+(version?'<div class="notice">มีข้อมูลของวันนี้อยู่แล้ว การยืนยันจะแทนที่รายชื่อด้วย PDF ชุดนี้ทั้งหมด โดยคงประวัติการเข้าทานไว้ โปรดเลือกไฟล์ให้ครบทั้งสองส่วน</div>':'')+
+  $('#pdf-results').innerHTML='<div class="preview-count">'+values.length+' ห้องพัก · '+values.reduce((s,r)=>s+r.pax,0)+' คนสำหรับรับลูกค้า · รอตรวจก่อน AI '+pending+' ห้อง</div><p class="hint">ยอด Adl.+Chl. ของห้องพักที่นำเข้า '+values.reduce((n,r)=>n+r.reportedPax,0)+' คน · ใช้จำนวนแถวรายชื่อที่มากกว่าใน '+values.filter(r=>r.guestRows>r.reportedPax).length+' ห้อง (ดูรายละเอียดโดยยกเลิกตัวกรองรอตรวจสอบ)</p>'+reports.map(r=>'<div class="pdf-source"><strong>'+esc(r.source)+'</strong><br><small>'+r.pages+' หน้า · หัวรายงาน '+r.dates.map(esc).join(', ')+' · รวม '+r.totals.rooms+' ห้องในเอกสาร · ตัดห้องนอกตึก A–D / PM / POS '+r.excluded.length+' ห้อง</small></div>').join('')+(mismatch?'<label class="paid-check"><input type="checkbox" id="pdf-date-ack"><span>หัวรายงาน '+dates.map(esc).join(', ')+' ไม่ตรงกับวันบริการ '+esc(draftDate)+' — ฉันตรวจสอบแล้วว่าใช้รายงานชุดนี้กับวันที่เลือกได้</span></label>':'')+(version?'<div class="notice">มีข้อมูลของวันนี้อยู่แล้ว การยืนยันจะแทนที่รายชื่อด้วย PDF ชุดนี้ทั้งหมด โดยคงประวัติการเข้าทานไว้ โปรดเลือกไฟล์ให้ครบทั้งสองส่วน</div>':'')+
    '<details><summary>กำหนดความหมาย Rate Code สำหรับใช้ครั้งต่อไป</summary><p class="hint">เลือก RO หรือ RB ต่อ Rate Code แล้วบันทึกครั้งเดียว ระบบจะใช้กับทุกห้องที่มีรหัสเดียวกันในครั้งต่อไป</p><div class="table-wrap"><table><thead><tr><th>Rate Code</th><th>หลักฐานจากหมายเหตุในไฟล์</th><th>ความหมายที่ยืนยัน</th></tr></thead><tbody>'+codes.map((code,i)=>{const evidence=[...new Set(reports.flatMap(r=>r.records).filter(r=>r.rate===code).flatMap(r=>r.evidence.filter(e=>e.kind!=='Rate Code').map(e=>e.pkg)))];return '<tr><td>'+esc(code)+'</td><td>'+esc(evidence.join(' / ')||'ไม่มี')+'</td><td><select data-rate-index="'+i+'"><option value="">ยังไม่กำหนด</option><option value="RO" '+(rateRules.mapping[code]==='RO'?'selected':'')+'>RO</option><option value="RB" '+(rateRules.mapping[code]==='RB'?'selected':'')+'>RB</option></select></td></tr>';}).join('')+'</tbody></table></div><button id="save-rate-rules">บันทึกรหัสและอ่านผลใหม่</button><p class="hint">การอ่านผลใหม่จะล้างการแก้ไขรายห้องที่ยังไม่ยืนยันด้านล่าง</p></details>'+
-   '<div class="report-actions pdf-ai-actions"><button id="review-packages" type="button">ตรวจทุกห้องด้วย OpenAI อีกครั้ง</button><span id="review-package-status" class="hint" role="status"></span></div>'+
+   '<div class="report-actions pdf-ai-actions"><button id="review-packages" type="button">ตรวจเฉพาะห้องที่ยังไม่ชัดเจนด้วย AI</button><span id="review-package-status" class="hint" role="status"></span></div>'+
    '<div class="notice">รวมทุกแถวของห้องเดียวกัน: ใช้ยอดที่มากกว่าระหว่างผลรวม Adl.+Chl. กับจำนวนแถวรายชื่อ ไม่บวกผู้ร่วมพักซ้ำกับยอดรวมของแถวหลัก แถวข้อมูลเหมือนกันทุกช่องจะไม่นับซ้ำและแจ้งให้ตรวจ</div><div class="pdf-filter"><label><input id="pdf-only-review" type="checkbox" checked> แสดงเฉพาะห้องที่รอตรวจสอบ</label><span id="pdf-count-summary"></span></div><div class="table-wrap"><table class="pdf-review"><thead><tr><th>ห้อง / ผู้พัก</th><th>หลักฐานสิทธิ์</th><th>สถานะ</th><th>คนรวม</th></tr></thead><tbody>'+values.map(r=>'<tr data-review-room="'+r.room+'" data-original-review="'+(r.pkg==='REVIEW')+'"><td><strong>'+r.room+'</strong><br>'+r.names.map(esc).join('<br>')+'<small class="pdf-detail">'+r.guestRows+' แถวรายชื่อ · Adl. '+r.adults+' + Chl. '+r.children+'<br>'+r.countNotes.map(esc).join('<br>')+'<br>'+r.sources.map(esc).join('<br>')+'</small></td><td>'+r.evidence.map(e=>esc(e.kind+': '+(e.code?e.code+' → ':'')+e.pkg)).join('<br>')+'<small class="pdf-detail">Rate: '+r.rates.map(esc).join(', ')+'</small>'+(r.issues.length?'<div class="error">'+r.issues.map(esc).join('<br>')+'</div>':'')+(r.lines?.length?'<details class="room-source-lines"><summary>ดูข้อความทุกบรรทัดที่อ่านได้</summary><div class="pre">'+esc(r.lines.map(l=>'หน้า '+l.page+' · '+l.text).join('\n'))+'</div></details>':'')+(comparisons.get(r.room)||[]).map(({rate,counts})=>'<small class="pdf-detail">รหัส '+esc(rate)+' ในห้องอื่นของไฟล์เดียวกัน · RO '+counts.RO+' / RB '+counts.RB+' ห้อง · ให้ FO ยืนยัน</small>').join('')+'<div data-ai-suggestion class="pdf-detail"></div></td><td><select data-field="pkg" aria-label="สถานะห้อง '+r.room+'">'+['REVIEW','RO','RB'].map(v=>'<option value="'+v+'" '+(r.pkg===v?'selected':'')+'>'+(v==='REVIEW'?(r.detectedPkg?r.detectedPkg+' · รอตรวจข้อมูล':'รอตรวจสอบ'):v)+'</option>').join('')+'</select></td><td><input data-field="pax" aria-label="จำนวนผู้พักห้อง '+r.room+'" type="number" min="0" max="50" step="1" value="'+r.pax+'"></td></tr>').join('')+'</tbody></table></div><div class="notice">ห้องที่ยังรอตรวจสอบจะนำเข้าเป็นสถานะรอตรวจ และไม่สามารถบันทึกเข้าทานได้จนกว่าจะยืนยันสิทธิ์</div><button id="save-pdf-roster" class="primary full">ยืนยันนำเข้ารายงาน PDF</button>';
   for(const row of $('#pdf-results').querySelectorAll('[data-review-room]'))row.querySelector('[data-ai-suggestion]').textContent='AI ยังไม่ตรวจห้องนี้';
 
@@ -142,4 +144,5 @@ export function mountPdfWorkflow({getStore,notify,onImported}){
   }catch(e){fail(e);}finally{if(b.isConnected)setSaving(false);}});
  }
 }
+
 
