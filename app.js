@@ -20,12 +20,20 @@ function activate(s){document.body.classList.remove('reception-focus');$('#focus
 function subscribe(){unwatch();unhistory();$('#service-date').textContent=serviceDate;unwatch=store.watch(serviceDate,state=>{currentState=state;renderDaily();refreshBackupStatus();if($('#history-date').value===serviceDate){historyState=state;renderHistory();}connection();},failure);watchHistory();}
 function watchHistory(){unhistory();historyState={events:[]};renderHistory();if(store&&$('#history-date').value===serviceDate){historyState=currentState;renderHistory();}else if(store&&$('#history-date').value)unhistory=store.watch($('#history-date').value,state=>{historyState=state;renderHistory();},failure);}
 function renderDaily(){const d=currentState.day,events=currentState.events;$('#roster-status').textContent=d&&!d.walkinOnly?Object.keys(d.rooms).length+' ห้อง · ข้อมูลวันนี้':'ยังไม่มีรายงานของวันนี้';$('#total').textContent=events.reduce((s,e)=>s+e.pax,0);for(const pkg of ['RB','RO'])$('#'+pkg.toLowerCase()+'-total').textContent=events.filter(e=>e.pkg===pkg).reduce((s,e)=>s+e.pax,0)+' คน';$('#revenue').textContent=money(events.reduce((s,e)=>s+e.amount,0));$('#walkin-total').textContent=events.filter(e=>e.pkg==='WALKIN').reduce((n,e)=>n+e.pax,0)+' คน';const pending=events.filter(e=>e.paymentStatus==='pending');$('#pending-total').textContent=pending.reduce((n,e)=>n+e.pax,0)+' คน · '+money(pending.reduce((n,e)=>n+e.dueAmount,0));$('#pending-shortcut').disabled=!pending.length;$('#recent').className=events.length?'':'empty';$('#recent').innerHTML=events.length?sortEvents(events).slice(0,7).map(e=>'<div class="entry"><div><strong>'+esc(eventRoom(e))+' · '+e.pax+' คน</strong><small>'+e.pkg+' · '+(e.pkg!=='RB'?(e.paymentStatus==='pending'?'รอชำระ '+money(e.dueAmount):'ชำระ '+money(e.amount)):'รวมอาหารเช้า')+'</small></div><div class="entry-right"><small>'+time(e.createdAt)+'</small><small>'+(e.pkg==='WALKIN'?'':'ตึก ')+eventBuilding(e)+'</small></div></div>').join(''):'ยังไม่มีรายการ';if(selected){const count=currentState.counts[selected.room]?.count||0;const el=$('#live-count');if(el)el.textContent=count;const remaining=$('#live-remaining');if(remaining)remaining.textContent=roomBalance(currentState.day?.rooms[selected.room]?.pax||0,count);}}
+let receptionBuilding='5',resetBuilding=()=>{};
+function receptionNumber(value){
+ const raw=String(value).trim().toUpperCase();
+
+ if(!/^\d{3}$/.test(raw))throw new Error('กรอกเลขห้อง 3 หลักของตึก '+buildings[receptionBuilding]);
+ try{return roomNumber(receptionBuilding+raw);}catch{throw new Error(receptionBuilding==='5'?'ชั้น L ใช้เลข 001–012 เท่านั้น':'เลขห้องตึกนี้ต้องเริ่มที่ชั้น 1');}
+}
+function displayInput(room){return room.slice(1);}
 function findRoom(){
  if(busy)return;rollover();clearGuest();
  try{
   if(!currentState.day||currentState.day.walkinOnly)throw new Error('ยังไม่มีรายงานของวันนี้ กรุณาให้ผู้ดูแลนำเข้าข้อมูลก่อน');
   if(!store.demo&&!store.local&&!currentState.fresh)throw new Error('กำลังรอข้อมูลล่าสุด กรุณาตรวจอินเทอร์เน็ต');
-  const room=roomNumber($('#room').value);$('#room').value=room;updateRoomDescription();
+  const room=receptionNumber($('#room').value);$('#room').value=displayInput(room);updateRoomDescription();
   const r=currentState.day.rooms[room];if(!r)throw new Error('ไม่พบห้อง '+room+' ในรายงานวันนี้ กรุณาตรวจสอบกับ Front Office');
   if(!['RO','RB'].includes(r.pkg)){
    $('#guest').innerHTML='<div class="guest-state hold"><span class="state-label">รอตรวจสอบข้อมูล</span><div class="guest-room">'+(room.startsWith('50')?'DL'+room.slice(2)+' / '+room:room)+'</div><p>'+(r.detectedPkg?'อ่านสิทธิ์ '+esc(r.detectedPkg)+' แล้ว · กรุณาตรวจข้อมูลผู้พักในหน้านำเข้า':'ยังไม่ยืนยันสิทธิ์หรือจำนวนผู้พัก')+'</p></div><div class="names">'+r.names.map(esc).join('<br>')+'</div><div class="notice">ยืนยันข้อมูลกับแขกหรือ Front Office ก่อนเปลี่ยนสิทธิ์</div><button class="primary full" type="button" id="confirm-roster-open">แก้ไขข้อมูลแขก · ยืนยัน RO / RB</button>';$('#confirm-roster-open').addEventListener('click',()=>openRosterConfirm(room));return;
@@ -63,24 +71,52 @@ $('#roster-form').addEventListener('submit',async e=>{
  if(!$('#roster-pkg').value)throw new Error('กรุณาเลือกสิทธิ์ RO / RB หลังตรวจสอบกับแขกหรือ Front Office');
  if(!$('#roster-confirm-check').checked)throw new Error('กรุณายืนยันว่าตรวจสอบข้อมูลแล้ว');
  await store.confirmRoom(serviceDate,room,{names:$('#roster-names').value,pax:Number($('#roster-pax').value),pkg:$('#roster-pkg').value},expected);
- dialog.close();busy=false;$('#room').value=room;findRoom();message('บันทึกข้อมูลห้อง '+room+' แล้ว · เก็บประวัติเดิมไว้');
+ dialog.close();busy=false;$('#room').value=displayInput(room);findRoom();message('บันทึกข้อมูลห้อง '+room+' แล้ว · เก็บประวัติเดิมไว้');
  }catch(err){failure(err);}finally{busy=false;$('#roster-confirm-save').disabled=false;connection();}
 });
 function updateRoomDescription(){
- const value=$('#room').value.toUpperCase();let text='DL01–DL12 กด 5001–5012 · ใส่เลขห้องแล้ว Enter · RB ระบุจำนวน / RO ชำระเงิน';
- try{if(value.length===4){const room=roomNumber(value);text='ตึก '+buildings[room[0]]+' · ชั้น '+(room[1]==='0'?'L':room[1])+' · ห้อง '+room.slice(2);}else if(buildings[value[0]])text='ตึก '+buildings[value[0]]+' · ใส่เลขที่เหลือ';}catch{text='รับเฉพาะตึก 1, 2, 3, 5 หรือ A, B, C, D';}
+ const value=$('#room').value.toUpperCase();
+ let text=receptionBuilding==='5'?'D103 กด 103 · DL03 กด 003':buildings[receptionBuilding]+'103 กด 103 · หลังบันทึกจะกลับตึก D';
+ try{
+  if(value.length===3){
+   const room=receptionNumber(value);
+   text=buildings[room[0]]+(room[1]==='0'?'L'+room.slice(2):room.slice(1))+' · เลขในรายงาน '+room;
+  }
+ }catch(e){text=e.message;}
  $('#room-description').textContent=text;
- document.querySelectorAll('[data-building]').forEach(b=>b.setAttribute('aria-pressed',String(value[0]===b.dataset.building)));
 }
-function roomInputChanged(){if(busy)return;clearGuest();$('#last-success').hidden=true;updateRoomDescription();if($('#room').value.length===4)findRoom();}
-function editRoom(value){if(busy)return;$('#room').value=value;roomInputChanged();if(value.length===4&&matchMedia('(max-width: 760px)').matches)$('.guest-panel').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});}
+function roomInputChanged(){if(busy)return;clearGuest();$('#last-success').hidden=true;updateRoomDescription();if($('#room').value.length===3)findRoom();}
+function editRoom(value){if(busy)return;$('#room').value=value;roomInputChanged();if(value.length===3&&matchMedia('(max-width: 760px)').matches)$('.guest-panel').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});}
 function initReception(){
- document.querySelectorAll('[data-digit]').forEach(b=>b.addEventListener('click',()=>{const raw=$('#room').value;editRoom((raw.length>=4?'':raw)+b.dataset.digit);}));
- document.querySelectorAll('[data-building]').forEach(b=>b.addEventListener('click',()=>editRoom(b.dataset.building)));
+ document.querySelectorAll('[data-digit]').forEach(b=>b.addEventListener('click',()=>{const raw=$('#room').value;editRoom((raw.length>=3?'':raw)+b.dataset.digit);}));
+ const input=$('#room'),bar=$('.building-shortcuts');
+ input.maxLength=3;input.inputMode='numeric';input.placeholder='— — —';
+ bar.id='building-list';
+ bar.insertAdjacentHTML('beforebegin','<button type="button" id="switch-building" aria-controls="building-list" aria-expanded="false" style="width:100%;margin:6px 0;min-height:44px;background:#173d34;color:white"></button>');
+ const toggle=$('#switch-building');
+ function expand(open){
+  bar.style.display=open?'grid':'none';
+  toggle.setAttribute('aria-expanded',String(open));
+  toggle.textContent='ตึก '+buildings[receptionBuilding]+(open?' · ซ่อนตัวเลือก ▴':' · เปลี่ยนตึก ▾');
+ }
+ function choose(code){
+  if(busy)return;
+  receptionBuilding=code;
+  input.value='';
+  const title='ตึก '+buildings[code]+' · ใส่เลขห้อง 3 หลัก';
+  $('.search-panel .reception-step span').textContent=title;
+  $('label[for="room"]').textContent=title;
+  document.querySelectorAll('[data-building]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.building===code)));
+  expand(false);updateRoomDescription();
+ }
+ toggle.onclick=()=>{if(!busy)expand(toggle.getAttribute('aria-expanded')!=='true');};
+ document.querySelectorAll('[data-building]').forEach(b=>b.onclick=()=>{if(!busy){clearGuest();choose(b.dataset.building);}});
+ resetBuilding=()=>choose('5');
+ resetBuilding();
  $('#clear-room').addEventListener('click',()=>editRoom(''));$('#backspace-room').addEventListener('click',()=>editRoom($('#room').value.slice(0,-1)));
  $('#focus-mode').addEventListener('click',()=>{const active=document.body.classList.toggle('reception-focus');$('#focus-mode').setAttribute('aria-pressed',String(active));$('#focus-mode').textContent=active?'กลับเมนูหลัก':'โหมดรับลูกค้า';});
 }
-async function saveEntry(e,paymentStatus='paid'){e.preventDefault();if(busy||!selected)return;if(selected.expected.pkg==='RB'&&!$('#rb-dialog').open){openGuestCount();return;}if(selected.expected.pkg==='RO'&&!$('#payment-dialog').open){openPayment();return;}busy=true;connection();const request={...selected};try{requireOnline();if(serviceDate!==today())throw new Error('เปลี่ยนวันแล้ว กรุณาค้นหาใหม่');const pax=Number($('#pax').value),amount=request.expected.pkg==='RO'?Math.round(Number($('#amount').value)*100):0,method=request.expected.pkg==='RO'?$('#method').value:'';const pending=paymentStatus==='pending';await store.checkin(serviceDate,request.room,pax,pending?0:amount,pending?'':method,request.id,request.expected,pending?{status:'pending',dueAmount:amount}:null);$('#message').hidden=true;clearTimeout(toastTimer);busy=false;clearGuest();connection();$('#room').value='';updateRoomDescription();$('#last-success').textContent='✓ ห้อง '+request.room+' · บันทึก '+pax+' คนแล้ว'+(paymentStatus==='pending'?' · รอชำระ':'')+' — พร้อมรับห้องถัดไป';$('#last-success').hidden=false;if(matchMedia('(pointer: fine)').matches)$('#room').focus({preventScroll:true});else{$('#room').blur();$('.search-panel').scrollIntoView({behavior:'instant',block:'start'});}}catch(err){failure(err);}finally{busy=false;connection();}}
+async function saveEntry(e,paymentStatus='paid'){e.preventDefault();if(busy||!selected)return;if(selected.expected.pkg==='RB'&&!$('#rb-dialog').open){openGuestCount();return;}if(selected.expected.pkg==='RO'&&!$('#payment-dialog').open){openPayment();return;}busy=true;connection();const request={...selected};try{requireOnline();if(serviceDate!==today())throw new Error('เปลี่ยนวันแล้ว กรุณาค้นหาใหม่');const pax=Number($('#pax').value),amount=request.expected.pkg==='RO'?Math.round(Number($('#amount').value)*100):0,method=request.expected.pkg==='RO'?$('#method').value:'';const pending=paymentStatus==='pending';await store.checkin(serviceDate,request.room,pax,pending?0:amount,pending?'':method,request.id,request.expected,pending?{status:'pending',dueAmount:amount}:null);$('#message').hidden=true;clearTimeout(toastTimer);busy=false;clearGuest();connection();resetBuilding();$('#last-success').textContent='✓ ห้อง '+request.room+' · บันทึก '+pax+' คนแล้ว'+(paymentStatus==='pending'?' · รอชำระ':'')+' — พร้อมรับห้องถัดไป';$('#last-success').hidden=false;if(matchMedia('(pointer: fine)').matches)$('#room').focus({preventScroll:true});else{$('#room').blur();$('.search-panel').scrollIntoView({behavior:'instant',block:'start'});}}catch(err){failure(err);}finally{busy=false;connection();}}
 function restorePaymentForm(){
  const form=$('#payment-body #entry-form');if(!form)return;
  if(selected){$('#guest').append(form);form.querySelector('.payment-fields').hidden=true;if(form.querySelector('#save-pending'))form.querySelector('#save-pending').hidden=true;form.querySelector('#save-entry').type='button';form.querySelector('#amount').required=false;}else form.remove();
@@ -108,7 +144,7 @@ $('#rb-dialog').addEventListener('close',()=>{if($('#rb-dialog').open)return;res
 function quickEntry(){
  if(busy||!store||$('#payment-dialog').open||$('#rb-dialog').open)return;
  const raw=$('#room').value.trim();if(!raw)return;
- let room;try{room=roomNumber(raw);}catch{findRoom();return;}
+ let room;try{room=receptionNumber(raw);}catch{findRoom();return;}
  if(selected?.room!==room)findRoom();
  if(!selected||selected.room!==room||!$('#entry-form'))return;
  if(selected.expected.pkg==='RO')openPayment();else openGuestCount();
@@ -216,4 +252,5 @@ $('#history-body').addEventListener('click',async e=>{const button=e.target.clos
 $('#edit-room').addEventListener('input',syncEdit);$('#edit-status').addEventListener('change',syncEdit);
 $('#edit-close').addEventListener('click',()=>{if(!busy)$('#edit-dialog').close();});$('#edit-dialog').addEventListener('cancel',e=>{if(busy)e.preventDefault();});$('#edit-dialog').addEventListener('close',()=>{editing=null;});
 $('#edit-form').addEventListener('submit',async e=>{e.preventDefault();if(busy||!editing)return;const draft=editing,input={room:$('#edit-room').value,name:$('#edit-name').value,phase:Number($('#edit-phase').value),pax:Number($('#edit-pax').value),amount:Math.round(Number($('#edit-amount').value)*100),method:$('#edit-method').value,paymentStatus:$('#edit-status').value};busy=true;connection();try{await store.editEvent(draft.date,draft.id,input,draft.expected);$('#edit-dialog').close();refreshBackupStatus();message('บันทึกการแก้ไขแล้ว ยอดคนและเงินปรับตามรายการใหม่');}catch(err){failure(err);}finally{busy=false;connection();}});
+
 
